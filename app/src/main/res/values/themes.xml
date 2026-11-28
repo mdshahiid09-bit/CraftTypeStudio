@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.CraftTypeStudio" parent="android:Theme.Material.NoActionBar" />
+</resources>
