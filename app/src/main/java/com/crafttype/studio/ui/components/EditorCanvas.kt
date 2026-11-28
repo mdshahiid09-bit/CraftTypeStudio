@@ -401,17 +401,29 @@ private fun TextLayerContent(layer: TextLayer, scaleFactor: Float) {
             fontStyle = fontStyle,
             letterSpacing = layer.letterSpacing.sp,
             textAlign = textAlign,
-            style = TextStyle(
-                brush = brush,
-                color = if (brush == null) Color(layer.color) else Color.Unspecified,
-                shadow = if (layer.shadowRadius > 0f) {
-                    Shadow(
-                        color = Color(layer.shadowColor),
-                        offset = Offset(0f, layer.shadowRadius * 0.4f),
-                        blurRadius = layer.shadowRadius
-                    )
-                } else null
-            )
+            style = if (brush != null) {
+                TextStyle(
+                    brush = brush,
+                    shadow = if (layer.shadowRadius > 0f) {
+                        Shadow(
+                            color = Color(layer.shadowColor),
+                            offset = Offset(0f, layer.shadowRadius * 0.4f),
+                            blurRadius = layer.shadowRadius
+                        )
+                    } else null
+                )
+            } else {
+                TextStyle(
+                    color = Color(layer.color),
+                    shadow = if (layer.shadowRadius > 0f) {
+                        Shadow(
+                            color = Color(layer.shadowColor),
+                            offset = Offset(0f, layer.shadowRadius * 0.4f),
+                            blurRadius = layer.shadowRadius
+                        )
+                    } else null
+                )
+            }
         )
     }
 }
