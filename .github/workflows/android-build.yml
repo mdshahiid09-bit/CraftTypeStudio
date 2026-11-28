@@ -52,8 +52,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v1.0.${{ github.run_number }}"
+          TAG="v2.0.${{ github.run_number }}"
           cp app/build/outputs/apk/release/app-release.apk "CraftTypeStudio-${TAG}.apk"
           gh release create "$TAG" "CraftTypeStudio-${TAG}.apk" \
             --title "CraftType Studio ${TAG}" \
-            --notes "Signed release APK built from commit ${{ github.sha }}"
+            --notes "CraftType Studio v2.0 signed release APK built from commit ${{ github.sha }}"

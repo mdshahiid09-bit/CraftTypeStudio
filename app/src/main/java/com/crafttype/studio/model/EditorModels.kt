@@ -13,24 +13,50 @@ enum class EditorTab {
 }
 
 @Serializable
-enum class ShapeKind {
-    RECTANGLE,
-    ROUNDED_RECT,
-    CIRCLE,
-    TRIANGLE,
-    STAR,
-    HEART,
-    ARROW
+enum class ShapeKind(val label: String) {
+    RECTANGLE("Rect"),
+    ROUNDED_RECT("Rounded"),
+    CIRCLE("Circle"),
+    TRIANGLE("Triangle"),
+    STAR("Star"),
+    HEART("Heart"),
+    ARROW("Arrow"),
+    PENTAGON("Pentagon"),
+    HEXAGON("Hexagon"),
+    DIAMOND("Diamond"),
+    SPEECH_BUBBLE("Bubble"),
+    BADGE("Badge")
+}
+
+@Serializable
+enum class ImageCropShape(val label: String) {
+    NONE("Original"),
+    ROUNDED("Rounded"),
+    CIRCLE("Circle"),
+    STAR("Star"),
+    HEART("Heart")
+}
+
+@Serializable
+enum class BrushStyle(val label: String) {
+    SOLID("Pen"),
+    NEON("Neon"),
+    DASHED("Dashed"),
+    HIGHLIGHTER("Marker")
 }
 
 @Serializable
 enum class FontStyleOption(val label: String) {
     SANS("Sans"),
     BOLD("Bold"),
+    BLACK("Heavy"),
     SERIF("Serif"),
+    SERIF_BOLD("Serif Bold"),
     MONO("Mono"),
     CONDENSED("Condensed"),
-    ITALIC("Italic")
+    ITALIC("Italic"),
+    THIN("Thin"),
+    CURSIVE("Script")
 }
 
 @Serializable
@@ -44,6 +70,7 @@ enum class TextAlignOption(val label: String) {
 enum class BackgroundType {
     SOLID,
     GRADIENT,
+    RADIAL_GRADIENT,
     TRANSPARENT,
     IMAGE
 }
@@ -67,9 +94,10 @@ data class CanvasConfig(
 
 @Serializable
 data class EffectsConfig(
-    val brightness: Float = 0f,     // -1f..1f
+    val brightness: Float = 0f,     // -0.5f..0.5f
     val contrast: Float = 1f,       // 0.5f..1.8f
     val saturation: Float = 1f,     // 0f..2f
+    val hue: Float = 0f,            // -180f..180f
     val vignette: Float = 0f,       // 0f..1f
     val noise: Float = 0f,          // 0f..0.4f
     val stripes: Float = 0f         // 0f..0.4f
@@ -92,6 +120,8 @@ sealed interface CanvasLayer {
     val opacity: Float
     val visible: Boolean
     val locked: Boolean
+    val flipH: Boolean
+    val flipV: Boolean
 
     fun copyTransform(
         x: Float = this.x,
@@ -100,7 +130,9 @@ sealed interface CanvasLayer {
         rotation: Float = this.rotation,
         opacity: Float = this.opacity,
         visible: Boolean = this.visible,
-        locked: Boolean = this.locked
+        locked: Boolean = this.locked,
+        flipH: Boolean = this.flipH,
+        flipV: Boolean = this.flipV
     ): CanvasLayer
 }
 
@@ -115,20 +147,39 @@ data class TextLayer(
     override val opacity: Float = 1f,
     override val visible: Boolean = true,
     override val locked: Boolean = false,
+    override val flipH: Boolean = false,
+    override val flipV: Boolean = false,
     val text: String = "New Text",
     val fontSizeSp: Float = 44f,
     val color: Long = 0xFFFFFFFF,
     val useGradient: Boolean = false,
     val gradientEndColor: Long = 0xFF00E5FF,
+    val gradientAngle: Float = 0f,
     val fontStyle: FontStyleOption = FontStyleOption.BOLD,
     val align: TextAlignOption = TextAlignOption.CENTER,
+    val isUnderline: Boolean = false,
+    val isStrikethrough: Boolean = false,
+    val isAllCaps: Boolean = false,
     val strokeWidth: Float = 0f,
     val strokeColor: Long = 0xFF000000,
     val shadowRadius: Float = 8f,
     val shadowColor: Long = 0x99000000,
+    val shadowOffsetX: Float = 0f,
+    val shadowOffsetY: Float = 4f,
     val letterSpacing: Float = 0f,
+    val lineSpacingMultiplier: Float = 1.15f,
     val curveDegrees: Float = 0f,
-    val backgroundPillColor: Long? = null
+    val depth3d: Int = 0,
+    val depth3dColor: Long = 0xFF0D1B2A,
+    val rotateX: Float = 0f,
+    val rotateY: Float = 0f,
+    val reflectionEnabled: Boolean = false,
+    val reflectionOffset: Float = 6f,
+    val reflectionOpacity: Float = 0.35f,
+    val backgroundPillColor: Long? = null,
+    val backgroundCornerRadius: Float = 14f,
+    val backgroundPaddingH: Float = 14f,
+    val backgroundPaddingV: Float = 6f
 ) : CanvasLayer {
     override fun copyTransform(
         x: Float,
@@ -137,7 +188,9 @@ data class TextLayer(
         rotation: Float,
         opacity: Float,
         visible: Boolean,
-        locked: Boolean
+        locked: Boolean,
+        flipH: Boolean,
+        flipV: Boolean
     ): CanvasLayer = copy(
         x = x,
         y = y,
@@ -145,7 +198,9 @@ data class TextLayer(
         rotation = rotation,
         opacity = opacity,
         visible = visible,
-        locked = locked
+        locked = locked,
+        flipH = flipH,
+        flipV = flipV
     )
 }
 
@@ -160,12 +215,19 @@ data class ShapeLayer(
     override val opacity: Float = 1f,
     override val visible: Boolean = true,
     override val locked: Boolean = false,
+    override val flipH: Boolean = false,
+    override val flipV: Boolean = false,
     val kind: ShapeKind = ShapeKind.ROUNDED_RECT,
     val fillColor: Long = 0xFF3D5AFE,
+    val useGradient: Boolean = false,
+    val gradientEndColor: Long = 0xFF00E5FF,
     val strokeWidth: Float = 4f,
     val strokeColor: Long = 0xFFFFFFFF,
     val cornerRadius: Float = 24f,
-    val baseSizeRatio: Float = 0.28f
+    val baseSizeRatio: Float = 0.28f,
+    val aspectStretch: Float = 1f, // 0.35f..2.5f (width / height)
+    val shadowRadius: Float = 0f,
+    val shadowColor: Long = 0x99000000
 ) : CanvasLayer {
     override fun copyTransform(
         x: Float,
@@ -174,7 +236,9 @@ data class ShapeLayer(
         rotation: Float,
         opacity: Float,
         visible: Boolean,
-        locked: Boolean
+        locked: Boolean,
+        flipH: Boolean,
+        flipV: Boolean
     ): CanvasLayer = copy(
         x = x,
         y = y,
@@ -182,7 +246,9 @@ data class ShapeLayer(
         rotation = rotation,
         opacity = opacity,
         visible = visible,
-        locked = locked
+        locked = locked,
+        flipH = flipH,
+        flipV = flipV
     )
 }
 
@@ -197,6 +263,8 @@ data class StickerLayer(
     override val opacity: Float = 1f,
     override val visible: Boolean = true,
     override val locked: Boolean = false,
+    override val flipH: Boolean = false,
+    override val flipV: Boolean = false,
     val emoji: String = "✨",
     val sizeSp: Float = 72f
 ) : CanvasLayer {
@@ -207,7 +275,9 @@ data class StickerLayer(
         rotation: Float,
         opacity: Float,
         visible: Boolean,
-        locked: Boolean
+        locked: Boolean,
+        flipH: Boolean,
+        flipV: Boolean
     ): CanvasLayer = copy(
         x = x,
         y = y,
@@ -215,7 +285,9 @@ data class StickerLayer(
         rotation = rotation,
         opacity = opacity,
         visible = visible,
-        locked = locked
+        locked = locked,
+        flipH = flipH,
+        flipV = flipV
     )
 }
 
@@ -230,8 +302,16 @@ data class ImageLayer(
     override val opacity: Float = 1f,
     override val visible: Boolean = true,
     override val locked: Boolean = false,
+    override val flipH: Boolean = false,
+    override val flipV: Boolean = false,
     val uri: String,
-    val baseSizeRatio: Float = 0.45f
+    val baseSizeRatio: Float = 0.45f,
+    val cropShape: ImageCropShape = ImageCropShape.NONE,
+    val cornerRadius: Float = 24f,
+    val borderWidth: Float = 0f,
+    val borderColor: Long = 0xFFFFFFFF,
+    val shadowRadius: Float = 0f,
+    val shadowColor: Long = 0x99000000
 ) : CanvasLayer {
     override fun copyTransform(
         x: Float,
@@ -240,7 +320,9 @@ data class ImageLayer(
         rotation: Float,
         opacity: Float,
         visible: Boolean,
-        locked: Boolean
+        locked: Boolean,
+        flipH: Boolean,
+        flipV: Boolean
     ): CanvasLayer = copy(
         x = x,
         y = y,
@@ -248,7 +330,9 @@ data class ImageLayer(
         rotation = rotation,
         opacity = opacity,
         visible = visible,
-        locked = locked
+        locked = locked,
+        flipH = flipH,
+        flipV = flipV
     )
 }
 
@@ -263,9 +347,12 @@ data class DrawPathLayer(
     override val opacity: Float = 1f,
     override val visible: Boolean = true,
     override val locked: Boolean = false,
+    override val flipH: Boolean = false,
+    override val flipV: Boolean = false,
     val points: List<DrawPoint>,
     val strokeColor: Long = 0xFFFFD54F,
-    val strokeWidth: Float = 10f
+    val strokeWidth: Float = 10f,
+    val brushStyle: BrushStyle = BrushStyle.SOLID
 ) : CanvasLayer {
     override fun copyTransform(
         x: Float,
@@ -274,7 +361,9 @@ data class DrawPathLayer(
         rotation: Float,
         opacity: Float,
         visible: Boolean,
-        locked: Boolean
+        locked: Boolean,
+        flipH: Boolean,
+        flipV: Boolean
     ): CanvasLayer = copy(
         x = x,
         y = y,
@@ -282,7 +371,9 @@ data class DrawPathLayer(
         rotation = rotation,
         opacity = opacity,
         visible = visible,
-        locked = locked
+        locked = locked,
+        flipH = flipH,
+        flipV = flipV
     )
 }
 
@@ -296,18 +387,21 @@ data class EditorDocument(
         TextLayer(
             name = "Headline",
             text = "CRAFTTYPE STUDIO",
-            y = 0.46f,
-            fontSizeSp = 54f,
+            y = 0.45f,
+            fontSizeSp = 52f,
+            fontStyle = FontStyleOption.BLACK,
             color = 0xFFFFFFFF,
             useGradient = true,
             gradientEndColor = 0xFF40C4FF,
+            depth3d = 4,
+            depth3dColor = 0xFF0A1628,
             shadowRadius = 12f
         ),
         TextLayer(
             name = "Subtitle",
-            text = "Tap to edit text & styles",
-            y = 0.58f,
-            fontSizeSp = 22f,
+            text = "Tap to edit • Pinch to zoom & rotate",
+            y = 0.59f,
+            fontSizeSp = 20f,
             fontStyle = FontStyleOption.SANS,
             color = 0xFFCFD8DC,
             shadowRadius = 4f

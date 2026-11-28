@@ -1,5 +1,6 @@
 package com.crafttype.studio.editor
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.crafttype.studio.data.local.ProjectEntity
@@ -7,6 +8,7 @@ import com.crafttype.studio.data.repository.ProjectRepository
 import com.crafttype.studio.model.AspectRatioPreset
 import com.crafttype.studio.model.BackgroundSpec
 import com.crafttype.studio.model.BackgroundType
+import com.crafttype.studio.model.BrushStyle
 import com.crafttype.studio.model.CanvasLayer
 import com.crafttype.studio.model.DrawPathLayer
 import com.crafttype.studio.model.DrawPoint
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 import javax.inject.Inject
 
 data class EditorUiState(
@@ -39,9 +42,12 @@ data class EditorUiState(
     val selectedLayerId: String? = null,
     val activeTab: EditorTab = EditorTab.TEXT,
     val showGrid: Boolean = false,
+    val snapEnabled: Boolean = true,
+    val canvasZoom: Float = 1f,
     val isDrawingMode: Boolean = false,
     val brushColor: Long = 0xFFFFD54F,
     val brushWidth: Float = 10f,
+    val brushStyle: BrushStyle = BrushStyle.SOLID,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val isExporting: Boolean = false
@@ -52,6 +58,7 @@ data class EditorUiState(
 
 sealed interface EditorEvent {
     data class ShowMessage(val message: String) : EditorEvent
+    data class ShareImage(val uri: Uri, val mimeType: String) : EditorEvent
 }
 
 @HiltViewModel
@@ -89,12 +96,31 @@ class EditorViewModel @Inject constructor(
         _uiState.update { it.copy(showGrid = !it.showGrid) }
     }
 
+    fun toggleSnap() {
+        _uiState.update { it.copy(snapEnabled = !it.snapEnabled) }
+    }
+
+    fun cycleCanvasZoom() {
+        _uiState.update { state ->
+            val next = when {
+                state.canvasZoom < 1.25f -> 1.5f
+                state.canvasZoom < 1.8f -> 2f
+                else -> 1f
+            }
+            state.copy(canvasZoom = next)
+        }
+    }
+
     fun toggleDrawingMode() {
         _uiState.update { it.copy(isDrawingMode = !it.isDrawingMode) }
     }
 
-    fun setBrushStyle(color: Long = _uiState.value.brushColor, width: Float = _uiState.value.brushWidth) {
-        _uiState.update { it.copy(brushColor = color, brushWidth = width) }
+    fun setBrushStyle(
+        color: Long = _uiState.value.brushColor,
+        width: Float = _uiState.value.brushWidth,
+        style: BrushStyle = _uiState.value.brushStyle
+    ) {
+        _uiState.update { it.copy(brushColor = color, brushWidth = width, brushStyle = style) }
     }
 
     fun selectLayer(id: String?) {
@@ -119,6 +145,15 @@ class EditorViewModel @Inject constructor(
         syncDocument(next, recordHistory = false)
     }
 
+    fun newBlankProject() {
+        val fresh = EditorDocument(
+            title = "New Design",
+            layers = listOf(TextLayer(name = "Text", text = "New Text", y = 0.5f))
+        )
+        syncDocument(fresh, recordHistory = true, selectedId = fresh.layers.firstOrNull()?.id)
+        emitMessage("Started new blank project")
+    }
+
     fun applyPreset(preset: PresetTemplate) {
         val doc = preset.documentBuilder()
         syncDocument(doc, recordHistory = true, selectedId = doc.layers.firstOrNull()?.id)
@@ -136,14 +171,14 @@ class EditorViewModel @Inject constructor(
         _uiState.update { it.copy(activeTab = EditorTab.TEXT) }
     }
 
-    fun addTextLayer(text: String = "Double tap or edit") {
+    fun addTextLayer(text: String = "Double tap to edit") {
         addLayer(TextLayer(name = "Text", text = text))
     }
 
     fun addShapeLayer(kind: ShapeKind) {
         addLayer(
             ShapeLayer(
-                name = kind.name.lowercase().replaceFirstChar { it.uppercase() },
+                name = kind.label,
                 kind = kind
             )
         )
@@ -163,9 +198,25 @@ class EditorViewModel @Inject constructor(
         val layer = DrawPathLayer(
             points = points,
             strokeColor = state.brushColor,
-            strokeWidth = state.brushWidth
+            strokeWidth = state.brushWidth,
+            brushStyle = state.brushStyle
         )
         addLayer(layer)
+    }
+
+    fun undoLastDrawStroke() {
+        val doc = _uiState.value.document
+        val idx = doc.layers.indexOfLast { it is DrawPathLayer }
+        if (idx == -1) return
+        val updated = doc.layers.toMutableList().apply { removeAt(idx) }
+        syncDocument(doc.copy(layers = updated), recordHistory = true)
+    }
+
+    fun clearDrawStrokes() {
+        val doc = _uiState.value.document
+        val remaining = doc.layers.filterNot { it is DrawPathLayer }
+        if (remaining.size == doc.layers.size) return
+        syncDocument(doc.copy(layers = remaining), recordHistory = true)
     }
 
     private fun addLayer(layer: CanvasLayer) {
@@ -184,6 +235,11 @@ class EditorViewModel @Inject constructor(
         updateLayerById(id) { if (it is ShapeLayer) transform(it) else it }
     }
 
+    fun updateSelectedImage(transform: (ImageLayer) -> ImageLayer) {
+        val id = _uiState.value.selectedLayerId ?: return
+        updateLayerById(id) { if (it is ImageLayer) transform(it) else it }
+    }
+
     fun updateLayerTransform(
         id: String,
         x: Float? = null,
@@ -199,13 +255,40 @@ class EditorViewModel @Inject constructor(
                 layer.copyTransform(
                     x = (x ?: layer.x).coerceIn(0f, 1f),
                     y = (y ?: layer.y).coerceIn(0f, 1f),
-                    scale = (scale ?: layer.scale).coerceIn(0.2f, 4f),
+                    scale = (scale ?: layer.scale).coerceIn(0.2f, 4.5f),
                     rotation = rotation ?: layer.rotation,
                     opacity = (opacity ?: layer.opacity).coerceIn(0.05f, 1f)
                 )
             } else layer
         }
         syncDocument(doc.copy(layers = updatedLayers), recordHistory = commitHistory)
+    }
+
+    fun nudgeSelectedLayer(dx: Float, dy: Float) {
+        val layer = _uiState.value.selectedLayer ?: return
+        if (layer.locked) return
+        updateLayerTransform(
+            id = layer.id,
+            x = (layer.x + dx).coerceIn(0f, 1f),
+            y = (layer.y + dy).coerceIn(0f, 1f),
+            commitHistory = true
+        )
+    }
+
+    fun alignSelectedLayer(x: Float? = null, y: Float? = null) {
+        val layer = _uiState.value.selectedLayer ?: return
+        if (layer.locked) return
+        updateLayerTransform(id = layer.id, x = x, y = y, commitHistory = true)
+    }
+
+    fun flipSelectedLayer(horizontal: Boolean = false, vertical: Boolean = false) {
+        val id = _uiState.value.selectedLayerId ?: return
+        updateLayerById(id) { layer ->
+            if (layer.locked) layer else layer.copyTransform(
+                flipH = if (horizontal) !layer.flipH else layer.flipH,
+                flipV = if (vertical) !layer.flipV else layer.flipV
+            )
+        }
     }
 
     fun toggleLayerVisibility(id: String) {
@@ -221,31 +304,31 @@ class EditorViewModel @Inject constructor(
         val source = doc.layers.firstOrNull { it.id == id } ?: return
         val copy = when (source) {
             is TextLayer -> source.copy(
-                id = java.util.UUID.randomUUID().toString(),
+                id = UUID.randomUUID().toString(),
                 name = "${source.name} Copy",
-                x = (source.x + 0.05f).coerceAtMost(0.92f),
-                y = (source.y + 0.05f).coerceAtMost(0.92f)
+                x = (source.x + 0.04f).coerceAtMost(0.92f),
+                y = (source.y + 0.04f).coerceAtMost(0.92f)
             )
             is ShapeLayer -> source.copy(
-                id = java.util.UUID.randomUUID().toString(),
+                id = UUID.randomUUID().toString(),
                 name = "${source.name} Copy",
-                x = (source.x + 0.05f).coerceAtMost(0.92f),
-                y = (source.y + 0.05f).coerceAtMost(0.92f)
+                x = (source.x + 0.04f).coerceAtMost(0.92f),
+                y = (source.y + 0.04f).coerceAtMost(0.92f)
             )
             is StickerLayer -> source.copy(
-                id = java.util.UUID.randomUUID().toString(),
+                id = UUID.randomUUID().toString(),
                 name = "${source.name} Copy",
-                x = (source.x + 0.05f).coerceAtMost(0.92f),
-                y = (source.y + 0.05f).coerceAtMost(0.92f)
+                x = (source.x + 0.04f).coerceAtMost(0.92f),
+                y = (source.y + 0.04f).coerceAtMost(0.92f)
             )
             is ImageLayer -> source.copy(
-                id = java.util.UUID.randomUUID().toString(),
+                id = UUID.randomUUID().toString(),
                 name = "${source.name} Copy",
-                x = (source.x + 0.05f).coerceAtMost(0.92f),
-                y = (source.y + 0.05f).coerceAtMost(0.92f)
+                x = (source.x + 0.04f).coerceAtMost(0.92f),
+                y = (source.y + 0.04f).coerceAtMost(0.92f)
             )
             is DrawPathLayer -> source.copy(
-                id = java.util.UUID.randomUUID().toString(),
+                id = UUID.randomUUID().toString(),
                 name = "${source.name} Copy"
             )
         }
@@ -270,6 +353,24 @@ class EditorViewModel @Inject constructor(
         syncDocument(_uiState.value.document.copy(layers = list), recordHistory = true)
     }
 
+    fun bringToFront(id: String) {
+        val list = _uiState.value.document.layers.toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx == -1 || idx == list.lastIndex) return
+        val item = list.removeAt(idx)
+        list.add(item)
+        syncDocument(_uiState.value.document.copy(layers = list), recordHistory = true)
+    }
+
+    fun sendToBack(id: String) {
+        val list = _uiState.value.document.layers.toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx <= 0) return
+        val item = list.removeAt(idx)
+        list.add(0, item)
+        syncDocument(_uiState.value.document.copy(layers = list), recordHistory = true)
+    }
+
     fun updateBackground(transform: (BackgroundSpec) -> BackgroundSpec) {
         val doc = _uiState.value.document
         val updated = doc.copy(canvas = doc.canvas.copy(background = transform(doc.canvas.background)))
@@ -288,14 +389,24 @@ class EditorViewModel @Inject constructor(
         syncDocument(updated, recordHistory = true)
     }
 
+    fun setCustomCanvasSize(width: Int, height: Int) {
+        val safeW = width.coerceIn(256, 4096)
+        val safeH = height.coerceIn(256, 4096)
+        val doc = _uiState.value.document
+        val updated = doc.copy(
+            canvas = doc.canvas.copy(
+                width = safeW,
+                height = safeH,
+                ratioLabel = "${safeW}×${safeH}"
+            )
+        )
+        syncDocument(updated, recordHistory = true)
+        emitMessage("Canvas size set to ${safeW}×${safeH}")
+    }
+
     fun updateEffects(transform: (EffectsConfig) -> EffectsConfig) {
         val doc = _uiState.value.document
         syncDocument(doc.copy(effects = transform(doc.effects)), recordHistory = true)
-    }
-
-    fun setDocumentTitle(title: String) {
-        val doc = _uiState.value.document.copy(title = title)
-        syncDocument(doc, recordHistory = true)
     }
 
     fun saveCurrentProject(title: String? = null) {
@@ -336,12 +447,13 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun exportImage(format: ExportFormat, scaleMultiplier: Float = 1f) {
+    fun exportImage(format: ExportFormat, scaleMultiplier: Float = 1f, quality: Int = 95) {
         viewModelScope.launch {
             _uiState.update { it.copy(isExporting = true) }
             val result = exportEngine.exportToGallery(
                 document = _uiState.value.document,
                 format = format,
+                quality = quality,
                 scaleMultiplier = scaleMultiplier
             )
             _uiState.update { it.copy(isExporting = false) }
@@ -349,6 +461,24 @@ class EditorViewModel @Inject constructor(
                 emitMessage("Saved to $path")
             }.onFailure { err ->
                 emitMessage("Export failed: ${err.localizedMessage ?: "Unknown error"}")
+            }
+        }
+    }
+
+    fun shareImage(format: ExportFormat, scaleMultiplier: Float = 1f, quality: Int = 95) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExporting = true) }
+            val result = exportEngine.exportForShare(
+                document = _uiState.value.document,
+                format = format,
+                quality = quality,
+                scaleMultiplier = scaleMultiplier
+            )
+            _uiState.update { it.copy(isExporting = false) }
+            result.onSuccess { uri ->
+                _events.send(EditorEvent.ShareImage(uri, format.mimeType))
+            }.onFailure { err ->
+                emitMessage("Share failed: ${err.localizedMessage ?: "Unknown error"}")
             }
         }
     }

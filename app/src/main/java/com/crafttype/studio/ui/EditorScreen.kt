@@ -1,5 +1,6 @@
 package com.crafttype.studio.ui
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +46,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -53,6 +56,8 @@ import com.crafttype.studio.model.BackgroundType
 import com.crafttype.studio.model.EditorTab
 import com.crafttype.studio.model.TextLayer
 import com.crafttype.studio.ui.components.BackgroundToolPanel
+import com.crafttype.studio.ui.components.CustomCanvasSizeDialog
+import com.crafttype.studio.ui.components.CustomColorPickerDialog
 import com.crafttype.studio.ui.components.EditorCanvas
 import com.crafttype.studio.ui.components.EffectsToolPanel
 import com.crafttype.studio.ui.components.ElementsToolPanel
@@ -63,11 +68,17 @@ import com.crafttype.studio.ui.components.ProjectsBottomSheet
 import com.crafttype.studio.ui.components.TextEditorDialog
 import com.crafttype.studio.ui.components.TextToolPanel
 
+private data class ColorPickerRequest(
+    val initialColor: Long,
+    val onApply: (Long) -> Unit
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorScreen(
     viewModel: EditorViewModel = hiltViewModel()
 ) {
+    val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val savedProjects by viewModel.savedProjects.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -76,6 +87,8 @@ fun EditorScreen(
     var showLayersSheet by remember { mutableStateOf(false) }
     var showProjectsSheet by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var showCustomSizeDialog by remember { mutableStateOf(false) }
+    var colorPickerRequest by remember { mutableStateOf<ColorPickerRequest?>(null) }
 
     val importImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -97,6 +110,14 @@ fun EditorScreen(
         viewModel.events.collect { event ->
             when (event) {
                 is EditorEvent.ShowMessage -> snackbarHostState.showSnackbar(event.message)
+                is EditorEvent.ShareImage -> {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = event.mimeType
+                        putExtra(Intent.EXTRA_STREAM, event.uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Share Design"))
+                }
             }
         }
     }
@@ -112,6 +133,13 @@ fun EditorScreen(
                     }
                     IconButton(onClick = viewModel::redo, enabled = state.canRedo) {
                         Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                    }
+                    IconButton(onClick = viewModel::cycleCanvasZoom) {
+                        Icon(
+                            Icons.Default.ZoomIn,
+                            contentDescription = "Zoom",
+                            tint = if (state.canvasZoom > 1f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
                     }
                     IconButton(onClick = viewModel::toggleGrid) {
                         Icon(
@@ -171,12 +199,22 @@ fun EditorScreen(
                     document = state.document,
                     selectedLayerId = state.selectedLayerId,
                     showGrid = state.showGrid,
+                    snapEnabled = state.snapEnabled,
+                    canvasZoom = state.canvasZoom,
                     isDrawingMode = state.isDrawingMode,
                     brushColor = state.brushColor,
                     brushWidth = state.brushWidth,
+                    brushStyle = state.brushStyle,
                     onSelectLayer = viewModel::selectLayer,
-                    onDragLayer = { id, x, y, commit ->
-                        viewModel.updateLayerTransform(id, x = x, y = y, commitHistory = commit)
+                    onTransformLayer = { id, x, y, scale, rotation, commit ->
+                        viewModel.updateLayerTransform(
+                            id = id,
+                            x = x,
+                            y = y,
+                            scale = scale,
+                            rotation = rotation,
+                            commitHistory = commit
+                        )
                     },
                     onDoubleTapText = { editingTextLayer = it },
                     onFinishDrawPath = viewModel::addDrawPath
@@ -187,7 +225,7 @@ fun EditorScreen(
                 tonalElevation = 4.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 140.dp, max = 250.dp)
+                    .heightIn(min = 150.dp, max = 265.dp)
             ) {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     when (state.activeTab) {
@@ -212,6 +250,16 @@ fun EditorScreen(
                                         opacity = opacity
                                     )
                                 }
+                            },
+                            onNudge = viewModel::nudgeSelectedLayer,
+                            onAlign = viewModel::alignSelectedLayer,
+                            onFlip = viewModel::flipSelectedLayer,
+                            onBringToFront = { state.selectedLayerId?.let(viewModel::bringToFront) },
+                            onSendToBack = { state.selectedLayerId?.let(viewModel::sendToBack) },
+                            onDuplicate = { state.selectedLayerId?.let(viewModel::duplicateLayer) },
+                            onDelete = { state.selectedLayerId?.let(viewModel::deleteLayer) },
+                            onOpenColorPicker = { initColor, onApply ->
+                                colorPickerRequest = ColorPickerRequest(initColor, onApply)
                             }
                         )
                         EditorTab.ELEMENTS -> ElementsToolPanel(
@@ -226,7 +274,10 @@ fun EditorScreen(
                             },
                             onToggleDrawMode = viewModel::toggleDrawingMode,
                             onSetBrush = viewModel::setBrushStyle,
+                            onUndoStroke = viewModel::undoLastDrawStroke,
+                            onClearStrokes = viewModel::clearDrawStrokes,
                             onUpdateShape = viewModel::updateSelectedShape,
+                            onUpdateImage = viewModel::updateSelectedImage,
                             onUpdateTransform = { scale, rotation, opacity ->
                                 state.selectedLayerId?.let { id ->
                                     viewModel.updateLayerTransform(
@@ -236,6 +287,16 @@ fun EditorScreen(
                                         opacity = opacity
                                     )
                                 }
+                            },
+                            onNudge = viewModel::nudgeSelectedLayer,
+                            onAlign = viewModel::alignSelectedLayer,
+                            onFlip = viewModel::flipSelectedLayer,
+                            onBringToFront = { state.selectedLayerId?.let(viewModel::bringToFront) },
+                            onSendToBack = { state.selectedLayerId?.let(viewModel::sendToBack) },
+                            onDuplicate = { state.selectedLayerId?.let(viewModel::duplicateLayer) },
+                            onDelete = { state.selectedLayerId?.let(viewModel::deleteLayer) },
+                            onOpenColorPicker = { initColor, onApply ->
+                                colorPickerRequest = ColorPickerRequest(initColor, onApply)
                             }
                         )
                         EditorTab.BACKGROUND -> BackgroundToolPanel(
@@ -243,12 +304,16 @@ fun EditorScreen(
                             currentRatioLabel = state.document.canvas.ratioLabel,
                             aspectRatios = viewModel.aspectRatios,
                             onSelectRatio = viewModel::setAspectRatio,
+                            onOpenCustomSize = { showCustomSizeDialog = true },
                             onUpdateBackground = viewModel::updateBackground,
                             onSetTransparent = viewModel::setTransparentBackground,
                             onPickBackgroundImage = {
                                 bgImageLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
+                            },
+                            onOpenColorPicker = { initColor, onApply ->
+                                colorPickerRequest = ColorPickerRequest(initColor, onApply)
                             }
                         )
                         EditorTab.EFFECTS -> EffectsToolPanel(
@@ -273,6 +338,29 @@ fun EditorScreen(
         )
     }
 
+    colorPickerRequest?.let { req ->
+        CustomColorPickerDialog(
+            initialColor = req.initialColor,
+            onDismiss = { colorPickerRequest = null },
+            onConfirm = { picked ->
+                req.onApply(picked)
+                colorPickerRequest = null
+            }
+        )
+    }
+
+    if (showCustomSizeDialog) {
+        CustomCanvasSizeDialog(
+            currentWidth = state.document.canvas.width,
+            currentHeight = state.document.canvas.height,
+            onDismiss = { showCustomSizeDialog = false },
+            onConfirm = { w, h ->
+                viewModel.setCustomCanvasSize(w, h)
+                showCustomSizeDialog = false
+            }
+        )
+    }
+
     if (showLayersSheet) {
         LayersBottomSheet(
             layers = state.document.layers,
@@ -292,6 +380,7 @@ fun EditorScreen(
             currentTitle = state.document.title,
             projects = savedProjects,
             onDismiss = { showProjectsSheet = false },
+            onNewProject = viewModel::newBlankProject,
             onSaveCurrent = { title -> viewModel.saveCurrentProject(title) },
             onLoadProject = viewModel::loadProject,
             onDeleteProject = viewModel::deleteSavedProject
@@ -303,9 +392,13 @@ fun EditorScreen(
             canvasWidth = state.document.canvas.width,
             canvasHeight = state.document.canvas.height,
             onDismiss = { showExportDialog = false },
-            onExport = { format, scale ->
+            onExport = { format, scale, quality ->
                 showExportDialog = false
-                viewModel.exportImage(format, scale)
+                viewModel.exportImage(format, scale, quality)
+            },
+            onShare = { format, scale, quality ->
+                showExportDialog = false
+                viewModel.shareImage(format, scale, quality)
             }
         )
     }
